@@ -471,7 +471,7 @@
 	/* The web shell sets no chrome vars; desktop shells override these in app/provider.tsx. */
 	--studio-chat-header-height: calc(48px * var(--ui-space-scale, 1));
 	--studio-chat-control-height: calc(33px * var(--ui-space-scale, 1));
-	--studio-chat-header-padding-top: calc(11px * var(--ui-space-scale, 1));
+	--studio-chat-header-padding-top: calc(8px * var(--ui-space-scale, 1));
 	--studio-media-header-left-inset: calc(0.5rem * var(--ui-space-scale, 1));
 
 	/* Scales at the same rate as text and padding (12 -> 12px, 20 -> 20px). */
@@ -3398,6 +3398,14 @@ html[data-chat-font] .aui-root {
 		) {
 		--accent: var(--dropdown-lift-accent);
 		background-color: var(--dropdown-lift-surface) !important;
+	}
+
+	/* Concentric with the pill rows: half a 35px row plus the 4px inset. */
+	.pill-menu-items[data-slot] {
+		border-radius: calc(21.5px * var(--ui-space-scale, 1)) !important;
+	}
+	.pill-menu-items :is([data-slot="dropdown-menu-item"], [data-slot="dropdown-menu-sub-trigger"], [data-slot="dropdown-menu-checkbox-item"], [data-slot="dropdown-menu-radio-item"]) {
+		border-radius: 9999px !important;
 	}
 
 	/* Browser menus in dark: the toolbar pills' colour, with one shadow colour.
