@@ -161,6 +161,7 @@ from core.inference.llama_server_args import (
     _LAYER_OFFLOAD_FLAGS,
     _MOE_OFFLOAD_FLAGS,
     _PARALLEL_FLAGS,
+    _SCALE_RE,
     _SPLIT_MODE_FLAGS,
     _TENSOR_SPLIT_FLAGS,
     _effective_tensor_parallel,
@@ -10630,6 +10631,16 @@ def _sidecar_adapter_paths(extra_args: Optional[Iterable[str]]) -> list[str]:
                 paths.append(entry)
                 priced += 1
                 continue
+            if sys.platform == "win32":
+                from core.inference.llama_server_args import drive_lettered_scaled_item
+
+                # Newer builds read a drive letter and the spawn drops a same-drive one for the rest
+                # (#22638), so the child loads the file: charge it.
+                drive_lettered = drive_lettered_scaled_item(entry)
+                if drive_lettered is not None:
+                    paths.append(drive_lettered)
+                    priced += 1
+                    continue
             # Upstream demands exactly 2 parts, so a bare or drive-lettered path throws.
             head, colon, tail = entry.partition(":")
             if not (colon and head) or ":" in tail:
@@ -34383,6 +34394,18 @@ class LlamaCppBackend:
                     _flag_name(str(token)) == _failed_flag for token in extra_args
                 )
             if _owned_by_user:
+                from core.inference.llama_server_args import scaled_adapter_drive_refused
+
+                # Only a drive letter the spawn could not drop (another drive) earns this advice (#22638);
+                # a value failing on its scale keeps the plain hint below.
+                if scaled_adapter_drive_refused(_failed_flag, extra_args):
+                    return (
+                        f"llama-server rejected the value for '{_arg}'{_tail}. Older "
+                        f"llama.cpp builds split this value at every ':', so they cannot "
+                        f"read a Windows drive letter. Update llama.cpp, move the file to "
+                        f"the drive or network share Unsloth runs from, or use "
+                        f"{_failed_flag.removesuffix('-scaled')} for a scale of 1.0."
+                    )
                 return (
                     f"llama-server rejected the value for '{_arg}'{_tail}. Fix it in "
                     f"the extra arguments for this model."
@@ -36705,6 +36728,9 @@ class LlamaCppBackend:
         # Drop an orphan Popen a concurrent load may have stored past Phase 1.
         self._kill_process()
         cmd = self._device_fit_target_argv(cmd, env, child_gpu_physical_ids, user_args)
+        if sys.platform == "win32":
+            # This Popen inherits Studio's cwd, as _spawn_and_wait's does by default.
+            cmd = self._drive_free_scaled_adapters(cmd, None)
         self._child_gpu_physical_ids = child_gpu_physical_ids
         self._launched_argv = list(cmd)
 
@@ -51178,6 +51204,8 @@ class LlamaCppBackend:
                                 ),
                             ):
                                 _attempt_env = _nc_env
+                        if sys.platform == "win32":
+                            _spawn_argv = self._drive_free_scaled_adapters(_spawn_argv, _spawn_cwd)
                         logger.info(
                             f"Starting llama-server: {' '.join(self._redacted_cmd_for_log(_spawn_argv))}"
                         )
@@ -51838,7 +51866,7 @@ class LlamaCppBackend:
                             binary,
                             self._llama_log_path,
                             (self._api_key,),
-                            self._extra_args,
+                            _without_studio_lora(extra_args, gguf_lora_path),
                         )
                         if _sched_abort_seen:
                             LlamaCppBackend._record_sched_reserve_abort(binary, _abort_memo_model)
@@ -52653,7 +52681,7 @@ class LlamaCppBackend:
                                 binary,
                                 self._llama_log_path,
                                 (self._api_key,),
-                                self._extra_args,
+                                _without_studio_lora(extra_args, gguf_lora_path),
                             )
                         )
 
@@ -53259,7 +53287,7 @@ class LlamaCppBackend:
                                             binary,
                                             self._llama_log_path,
                                             (self._api_key,),
-                                            self._extra_args,
+                                            _without_studio_lora(extra_args, gguf_lora_path),
                                         )
                                     )
                         elif _projector_memory and _paravirtual_mmproj_pinnable(server_caps):
@@ -53273,7 +53301,7 @@ class LlamaCppBackend:
                                     binary,
                                     self._llama_log_path,
                                     (self._api_key,),
-                                    self._extra_args,
+                                    _without_studio_lora(extra_args, gguf_lora_path),
                                 )
                             )
 
@@ -53526,7 +53554,7 @@ class LlamaCppBackend:
                                         binary,
                                         self._llama_log_path,
                                         (self._api_key,),
-                                        self._extra_args,
+                                        _without_studio_lora(extra_args, gguf_lora_path),
                                     )
                                     if _finish_cancelled_health_wait(
                                         "Load cancelled during the text-only recovery"
@@ -53567,7 +53595,7 @@ class LlamaCppBackend:
                                     binary,
                                     self._llama_log_path,
                                     (self._api_key,),
-                                    self._extra_args,
+                                    _without_studio_lora(extra_args, gguf_lora_path),
                                 )
                             )
 
@@ -56385,6 +56413,30 @@ class LlamaCppBackend:
         except OSError:
             return None
 
+    @staticmethod
+    def _drive_free_scaled_adapters(argv: list, cwd: Optional[str]) -> list:
+        """Windows: older llama.cpp builds cannot parse a drive letter in a scaled adapter flag (#22638),
+        so a file on the child's drive is passed drive-relative; one elsewhere is warned."""
+        import ntpath
+
+        from core.inference.llama_server_args import drive_free_scaled_adapter_argv
+
+        try:
+            fixed, elsewhere = drive_free_scaled_adapter_argv([str(a) for a in argv], cwd)
+        except Exception as e:
+            logger.debug("Could not rewrite scaled adapter paths: %s", e)
+            return argv
+        if elsewhere:
+            logger.warning(
+                "Older llama.cpp builds split --lora-scaled / --control-vector-scaled values at every "
+                "':' and cannot read a drive letter there. These files are not on the drive or network "
+                "share Unsloth runs from (%s): %s. If the load is refused, update llama.cpp, move them "
+                "there, or drop -scaled from the flag (scale 1.0).",
+                ntpath.splitdrive(cwd or os.getcwd())[0] or "unknown",
+                ", ".join(elsewhere),
+            )
+        return fixed
+
     _SIDECAR_WEIGHT_FLAGS = (
         "--mmproj",
         "-mm",
@@ -56416,11 +56468,8 @@ class LlamaCppBackend:
                     head, colon, tail = item.rpartition(":")
                     if not (colon and head):
                         continue
-                    try:
-                        float(tail)
-                    except ValueError:
-                        continue
-                    candidates.append(head)
+                    if _SCALE_RE.match(tail):
+                        candidates.append(head)
             for cand in candidates:
                 if cand not in files:
                     files.append(cand)
