@@ -11,6 +11,7 @@ import type {
 import {
   type MonitorSample,
   accumulateEnergy,
+  cpuEnergyWh,
   appendSample,
   chartGapMs,
   contextFill,
@@ -63,6 +64,19 @@ function response(
     ...overrides,
   };
 }
+
+test("CPU power integrates independently of GPU readings and skips gaps", () => {
+  const a = { ...sample(0, 300), cpuPowerW: 50 };
+  const b = { ...sample(3600, 300), cpuPowerW: 150 };
+  assert.equal(cpuEnergyWh(null, a, b), 0.1);
+  assert.equal(cpuEnergyWh(null, undefined, b), null);
+  assert.equal(cpuEnergyWh(1, a, { ...b, t: 16000 }), 1);
+  assert.equal(cpuEnergyWh(1, b, a), 1);
+  for (const value of [null, undefined, NaN, -1]) {
+    assert.equal(cpuEnergyWh(1, a, { ...b, cpuPowerW: value }), 1);
+  }
+  assert.equal(cpuEnergyWh(null, sample(0, 300), sample(3600, 300)), null);
+});
 
 function sample(t: number, powerW: number | null = null): MonitorSample {
   return {
@@ -452,4 +466,14 @@ test("chartGapMs flags a pause but not ordinary polling jitter", () => {
   const gap = chartGapMs([...steady, 64_100, 65_100]);
   assert.ok(gap > 1100 && gap < 60_000);
   assert.equal(chartGapMs([0, 60_000]), Number.POSITIVE_INFINITY);
+});
+
+test("failed polls break CPU integration even within the time threshold", () => {
+  const a = { ...sample(0, 0), cpuPowerW: 100 };
+  const failed = { ...a, t: 5000, cpuPowerW: null };
+  const b = { ...a, t: 10000 };
+  const total = cpuEnergyWh(1, a, failed);
+  assert.equal(cpuEnergyWh(total, failed, b), 1);
+  assert.equal(cpuEnergyWh(total, undefined, b), 1);
+  assert.equal(cpuEnergyWh(total, b, { ...b, t: 13600 }), 1.1);
 });

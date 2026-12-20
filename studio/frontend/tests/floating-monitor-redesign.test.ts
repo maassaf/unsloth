@@ -66,11 +66,14 @@ test("CPU, GPU load and power take no warning level: a busy host is the normal c
   const load = floatingMonitor.match(/label=\{t\("settings\.resources\.liveMonitor\.gpuLoad"\)\}[\s\S]*?\/>/)?.[0];
   const power = floatingMonitor.match(/label=\{t\("settings\.resources\.liveMonitor\.power"\)\}[\s\S]*?\/>/)?.[0];
   const cpu = floatingMonitor.match(/testId="floating-monitor-cpu"[\s\S]*?\/>/)?.[0];
+  assert.ok(cpu?.includes('label={t("settings.resources.liveMonitor.cpuLoad")}'));
   for (const row of [load, power, cpu]) {
     assert.ok(row);
     assert.doesNotMatch(row, /level=/);
   }
-  assert.match(floatingMonitor, /level=\{temperatureLevel\(row\.temperatureC\)\}/);
+  assert.match(floatingMonitor, /level=\{temperatureLevel\(celsius\)\}/);
+  assert.match(floatingMonitor, /<TemperatureRow celsius=\{row\.temperatureC\}/);
+  assert.match(floatingMonitor, /<TemperatureRow celsius=\{cpuTemp\} cpu/);
   assert.match(floatingMonitor, /level=\{usageLevel\(ramPercent\)\}/);
 });
 
@@ -83,7 +86,7 @@ test("a card's name shows once: its readings sit under it with the VRAM row", ()
 
 test("bars come in two sizes, GPU rows the thinner, and each is named for assistive tech", () => {
   const meter = readSrc("components/monitor-memory.tsx");
-  assert.match(meter, /aria-label=\{label\}\s+className=\{compact \? "h-1" : "h-1\.5"\}/);
+  assert.match(meter, /aria-label=\{label\}\s+aria-valuetext=\{marker !== undefined \? readout : undefined\}\s+className=\{compact \? "h-1" : "h-1\.5"\}/);
   assert.doesNotMatch(floatingMonitor, /<Progress|className="h-1 /);
   const cpu = floatingMonitor.match(/testId="floating-monitor-cpu"[\s\S]*?\/>/)?.[0];
   assert.doesNotMatch(cpu ?? "", /compact/);
